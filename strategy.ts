@@ -5,7 +5,7 @@ import type { Action, Direction, StrategyState, Tank, Tile } from './battle-code
 const DIRS: Direction[] = ['north', 'east', 'south', 'west'];
 const INF = 1e9;
 // Tuning: danger weight for enemy facing line / other lines, route cost scale + cap, tank-target penalty.
-const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1, FAIR: 0 };
+const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1, FAIR: 0, BLK: 1, BLKB: 2, BLKC: 0 };
 
 interface Ctx {
   s: StrategyState;
@@ -483,6 +483,34 @@ function planRoute(
   };
   push(start, 0);
 
+  // Lane blocking: if an enemy sits on a line to our HQ (few bricks in between), standing
+  // on that line between HQ and enemy, facing the enemy, shields the HQ with our tank.
+  const blockGoal = new Map<number, number>();
+  if (P.BLK) {
+    const own = s.base;
+    for (let d = 0; d < 4; d++) {
+      const cells: number[] = [];
+      let cx = own.x;
+      let cy = own.y;
+      let bricks = 0;
+      for (let i = 0; i < W + H; i++) {
+        cx += dx[d];
+        cy += dy[d];
+        const t = tile(cx, cy);
+        if (t === null || t === 'steel' || t === 'base') break;
+        const k = cy * W + cx;
+        const e = enemyAt.get(k);
+        if (e) {
+          if (bricks <= P.BLKB) for (const c of cells) blockGoal.set(c * 4 + d, P.BLKC);
+          break;
+        }
+        if (tankAt.has(k)) break;
+        if (t === 'brick') bricks++;
+        else cells.push(k);
+      }
+    }
+  }
+  let bestBlock = false;
   let best = INF;
   let bestState = -1;
   const relax = (ns: number, nd: number, f: number) => {
@@ -507,6 +535,13 @@ function planRoute(
     if (cd + fc < best) {
       best = cd + fc;
       bestState = st;
+      bestBlock = false;
+    }
+    const bg = blockGoal.get(st);
+    if (bg !== undefined && cd + bg < best) {
+      best = cd + bg;
+      bestState = st;
+      bestBlock = true;
     }
 
     const f0 = first[st];
@@ -538,6 +573,7 @@ function planRoute(
   if (bestState < 0) return null;
   let f = first[bestState];
   if (bestState === start) f = 5;
+  if (bestState === start && bestBlock) return { action: { type: 'wait' }, total: best };
   let action: Action;
   if (f >= 0 && f < 4) action = { type: 'turn', direction: DIRS[f] };
   else if (f === 4) action = { type: 'move' };
