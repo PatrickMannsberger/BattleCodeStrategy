@@ -4,6 +4,8 @@ import type { Action, Direction, StrategyState, Tank, Tile } from './battle-code
 // the sign is verified at runtime against sensors.ahead.
 const DIRS: Direction[] = ['north', 'east', 'south', 'west'];
 const INF = 1e9;
+// Tuning: danger weight for enemy facing line / other lines, route cost scale + cap, tank-target penalty.
+const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1 };
 
 interface Ctx {
   s: StrategyState;
@@ -93,7 +95,7 @@ function decide(s: StrategyState): Action {
   // Danger: cells currently in an enemy's line of fire (or reachable after one turn).
   for (const e of enemies) {
     for (let d = 0; d < 4; d++) {
-      const w = d === e.dir ? 4 : 1;
+      const w = d === e.dir ? P.DF : P.DS;
       castRay(ctx, e.x, e.y, d, (x, y) => {
         ctx.danger[y * W + x] += w;
         return true;
@@ -234,7 +236,7 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
   const defend = new Set<number>();
   const own = s.base;
   for (const e of enemies) {
-    if (Math.abs(e.x - own.x) + Math.abs(e.y - own.y) <= 6) defend.add(e.id);
+    if (Math.abs(e.x - own.x) + Math.abs(e.y - own.y) <= P.DEFR) defend.add(e.id);
   }
   for (let d = 0; d < 4; d++) {
     castRay(ctx, own.x, own.y, d, (x, y) => {
@@ -279,7 +281,7 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
       }
       const myEta = hq ? etaField(ctx, hq.x, hq.y)[self.y * W + self.x] : INF;
       if (hq && myEta <= dangerEta + 1) raceBase = hq.id;
-      else if (dangerEta <= 20) defend.add(danger.id);
+      else if (dangerEta <= P.ICPT) defend.add(danger.id);
     }
   } catch {
     raceBase = -1;
@@ -297,7 +299,7 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
     const ax = self.x + dx[self.dir];
     const ay = self.y + dy[self.dir];
     const safeAhead =
-      s.sensors.ahead.canMove && !ctx.tankAt.has(ay * W + ax) && ctx.danger[ay * W + ax] < 4;
+      s.sensors.ahead.canMove && !ctx.tankAt.has(ay * W + ax) && ctx.danger[ay * W + ax] < P.DF;
     if (perpendicular && safeAhead) return { type: 'move' };
     if (plan && plan.total <= 1 && plan.action.type !== 'turn') return plan.action;
     // The shooter fires first: turning to face it only wins the duel if it is weaker.
@@ -309,7 +311,7 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
         const nx = self.x + dx[nd];
         const ny = self.y + dy[nd];
         const t = ctx.tile(nx, ny);
-        if ((t === 'ground' || t === 'forest') && !ctx.tankAt.has(ny * W + nx) && ctx.danger[ny * W + nx] < 4) {
+        if ((t === 'ground' || t === 'forest') && !ctx.tankAt.has(ny * W + nx) && ctx.danger[ny * W + nx] < P.DF) {
           return { type: 'turn', direction: DIRS[nd] };
         }
       }
@@ -423,8 +425,8 @@ function planRoute(
       if (tk) {
         const e = enemyAt.get(k);
         if (e && bricks === 0) {
-          if (defend.has(e.id)) return 1; // HQ attackers are top priority
-          return e.hp * 2 + 6 + i; // hunting tanks is worth less than HQs
+          if (defend.has(e.id)) return P.DEFC; // HQ attackers are top priority
+          return e.hp * 2 + P.TP + i; // hunting tanks is worth less than HQs
         }
         return INF;
       }
@@ -517,7 +519,7 @@ function planRoute(
     if (t === null || t === 'steel' || t === 'base') continue;
     const nk = ny * W + nx;
     if (blocked.has(nk)) continue;
-    let cost = 1 + Math.min(danger[nk], 6) * 0.5;
+    let cost = 1 + Math.min(danger[nk], P.DCAP) * P.DSCALE;
     const near = Math.abs(nx - self.x) + Math.abs(ny - self.y);
     if (tankAt.has(nk)) {
       if (near <= 2) continue;
