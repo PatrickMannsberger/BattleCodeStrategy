@@ -5,7 +5,7 @@ import type { Action, Direction, StrategyState, Tank, Tile } from './battle-code
 const DIRS: Direction[] = ['north', 'east', 'south', 'west'];
 const INF = 1e9;
 // Tuning: danger weight for enemy facing line / other lines, route cost scale + cap, tank-target penalty.
-const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1, FAIR: 0, BLK: 1, BLKB: 2, BLKC: 0 };
+const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1, FAIR: 0, BLK: 1, BLKB: 3, BLKC: 0, NOHQDIR: 1 };
 
 interface Ctx {
   s: StrategyState;
@@ -149,6 +149,22 @@ function castRay(ctx: Ctx, x: number, y: number, d: number, visit: (x: number, y
   }
 }
 
+/** True if our own HQ lies further along our firing line behind the brick we would break. */
+function hqBehindBrick(ctx: Ctx): boolean {
+  const { s, dx, dy, tile } = ctx;
+  const d = s.self.dir;
+  let x = s.self.x;
+  let y = s.self.y;
+  for (let i = 0; i < ctx.W + ctx.H; i++) {
+    x += dx[d];
+    y += dy[d];
+    if (x === s.base.x && y === s.base.y) return true;
+    const t = tile(x, y);
+    if (t === null || t === 'steel' || t === 'base') return false;
+  }
+  return false;
+}
+
 /** True if the line behind us (opposite to threatDir) leads to our own HQ or its armour. */
 function shieldsOwnBase(ctx: Ctx, threatDir: number): boolean {
   const { s, dx, dy, tile } = ctx;
@@ -171,8 +187,10 @@ function shieldsOwnBase(ctx: Ctx, threatDir: number): boolean {
   return false;
 }
 
-function safeShoot(s: StrategyState): boolean {
+function safeShoot(ctx: Ctx): boolean {
+  const s = ctx.s;
   const shot = s.sensors.shot;
+  if (shot.kind === 'brick' && P.NOHQDIR && hqBehindBrick(ctx)) return false;
   if (shot.kind === 'base') return shot.id !== s.base.id && isEnemyBase(s, shot.id);
   if (shot.kind === 'tank') return shot.id !== s.self.id;
   if (shot.kind === 'brick') {
@@ -217,7 +235,7 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
   // Lead shot: an enemy that keeps moving will step into our line of fire this tick
   // (movement resolves before shooting).
   const ownShot = shot.kind === 'base' && shot.id === s.base.id;
-  if (!ownShot && (shot.kind !== 'brick' || safeShoot(s))) {
+  if (!ownShot && (shot.kind !== 'brick' || safeShoot(ctx))) {
     const fireCells = new Set<number>();
     castRay(ctx, self.x, self.y, self.dir, (x, y) => {
       fireCells.add(y * W + x);
@@ -328,7 +346,7 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
   }
 
   if (plan) {
-    if (plan.action.type === 'shoot' && !safeShoot(s)) return fallback(ctx);
+    if (plan.action.type === 'shoot' && !safeShoot(ctx)) return fallback(ctx);
     return plan.action;
   }
   return fallback(ctx);
@@ -336,7 +354,7 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
 
 function fallback(ctx: Ctx): Action {
   const s = ctx.s;
-  if (s.sensors.shot.kind === 'brick' && safeShoot(s) && !s.sensors.ahead.canMove) return { type: 'shoot' };
+  if (s.sensors.shot.kind === 'brick' && safeShoot(ctx) && !s.sensors.ahead.canMove) return { type: 'shoot' };
   if (s.sensors.ahead.canMove) return { type: 'move' };
   const r = (s.tick * 7 + s.seed + s.self.id) % 2 === 0 ? 1 : 3;
   return { type: 'turn', direction: DIRS[(s.self.dir + r) % 4] };
@@ -580,7 +598,7 @@ function planRoute(
   else action = { type: 'shoot' };
   // If the planner wants to move but the sensor says we can't (e.g. brick ahead), shoot or re-plan.
   if (action.type === 'move' && !s.sensors.ahead.canMove) {
-    action = safeShoot(s) && s.sensors.shot.kind === 'brick' ? { type: 'shoot' } : { type: 'wait' };
+    action = safeShoot(ctx) && s.sensors.shot.kind === 'brick' ? { type: 'shoot' } : { type: 'wait' };
   }
   return { action, total: best };
 }
