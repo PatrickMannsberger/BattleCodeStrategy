@@ -5,7 +5,7 @@ import type { Action, Direction, StrategyState, Tank, Tile } from './battle-code
 const DIRS: Direction[] = ['north', 'east', 'south', 'west'];
 const INF = 1e9;
 // Tuning: danger weight for enemy facing line / other lines, route cost scale + cap, tank-target penalty.
-const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1 };
+const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1, FAIR: 0 };
 
 interface Ctx {
   s: StrategyState;
@@ -426,6 +426,7 @@ function planRoute(
         const e = enemyAt.get(k);
         if (e && bricks === 0) {
           if (defend.has(e.id)) return P.DEFC; // HQ attackers are top priority
+          if (P.FAIR && e.hp >= self.hp) return INF; // never start a duel we cannot win
           return e.hp * 2 + P.TP + i; // hunting tanks is worth less than HQs
         }
         return INF;
