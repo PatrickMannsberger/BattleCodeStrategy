@@ -275,6 +275,20 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
       s.sensors.ahead.canMove && !ctx.tankAt.has(ay * W + ax) && ctx.danger[ay * W + ax] < 4;
     if (perpendicular && safeAhead) return { type: 'move' };
     if (plan && plan.total <= 1 && plan.action.type !== 'turn') return plan.action;
+    // The shooter fires first: turning to face it only wins the duel if it is weaker.
+    // Otherwise turn towards a free, safe neighbour and step out of the line next tick.
+    if (th.e.hp >= self.hp) {
+      for (const off of [1, 3]) {
+        const nd = (self.dir + off) % 4;
+        if (nd % 2 === th.d % 2) continue;
+        const nx = self.x + dx[nd];
+        const ny = self.y + dy[nd];
+        const t = ctx.tile(nx, ny);
+        if ((t === 'ground' || t === 'forest') && !ctx.tankAt.has(ny * W + nx) && ctx.danger[ny * W + nx] < 4) {
+          return { type: 'turn', direction: DIRS[nd] };
+        }
+      }
+    }
     return { type: 'turn', direction: DIRS[th.d] };
   }
 
