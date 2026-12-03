@@ -190,7 +190,39 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
     });
   }
 
-  const plan = planRoute(ctx, enemies);
+  // Lead shot: an enemy that keeps moving will step into our line of fire this tick
+  // (movement resolves before shooting).
+  const ownShot = shot.kind === 'base' && shot.id === s.base.id;
+  if (!ownShot && (shot.kind !== 'brick' || safeShoot(s))) {
+    const fireCells = new Set<number>();
+    castRay(ctx, self.x, self.y, self.dir, (x, y) => {
+      fireCells.add(y * W + x);
+      return true;
+    });
+    for (const e of enemies) {
+      if (e.lastAction !== 'move') continue;
+      const px = e.x + dx[e.dir];
+      const py = e.y + dy[e.dir];
+      const pt = ctx.tile(px, py);
+      if ((pt === 'ground' || pt === 'forest') && fireCells.has(py * W + px)) return { type: 'shoot' };
+    }
+  }
+
+  // HQ defense: enemies close to our HQ or with a clear line of fire onto it get top priority.
+  const defend = new Set<number>();
+  const own = s.base;
+  for (const e of enemies) {
+    if (Math.abs(e.x - own.x) + Math.abs(e.y - own.y) <= 6) defend.add(e.id);
+  }
+  for (let d = 0; d < 4; d++) {
+    castRay(ctx, own.x, own.y, d, (x, y) => {
+      const t = ctx.tankAt.get(y * W + x);
+      if (t && enemies.some((e) => e.id === t.id)) defend.add(t.id);
+      return true;
+    });
+  }
+
+  const plan = planRoute(ctx, enemies, defend);
 
   if (threat) {
     const th = threat as { e: Tank; d: number; dist: number };
@@ -200,18 +232,17 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
     const ay = self.y + dy[self.dir];
     const safeAhead =
       s.sensors.ahead.canMove && !ctx.tankAt.has(ay * W + ax) && ctx.danger[ay * W + ax] < 4;
-    if (perpendicular && safeAhead && (self.hp < th.e.hp || self.hp <= 1)) return { type: 'move' };
+    if (perpendicular && safeAhead) return { type: 'move' };
     if (plan && plan.total <= 1 && plan.action.type !== 'turn') return plan.action;
-    if (self.hp >= th.e.hp || !(perpendicular && safeAhead)) {
-      return { type: 'turn', direction: DIRS[th.d] };
-    }
-    return { type: 'move' };
+    return { type: 'turn', direction: DIRS[th.d] };
   }
 
   if (target) {
     const tg = target as { e: Tank; d: number; dist: number };
-    // Engage close, aligned enemies unless we are about to kill an HQ.
-    if (tg.dist <= 7 && (!plan || plan.total > 3)) return { type: 'turn', direction: DIRS[tg.d] };
+    // Engage close, aligned enemies unless we are about to kill an HQ. Always engage HQ attackers.
+    if (defend.has(tg.e.id) || (tg.dist <= 7 && (!plan || plan.total > 3))) {
+      return { type: 'turn', direction: DIRS[tg.d] };
+    }
   }
 
   if (plan) {
@@ -230,7 +261,7 @@ function fallback(ctx: Ctx): Action {
 }
 
 /** Dijkstra over (x, y, heading). Returns the first action of the cheapest route to a firing position. */
-function planRoute(ctx: Ctx, enemies: Tank[]): { action: Action; total: number } | null {
+function planRoute(ctx: Ctx, enemies: Tank[], defend: Set<number>): { action: Action; total: number } | null {
   const { s, W, H, dx, dy, tile, tankAt, danger, blocked, ownBaseNear } = ctx;
   const self = s.self;
   const N = W * H;
@@ -258,7 +289,10 @@ function planRoute(ctx: Ctx, enemies: Tank[]): { action: Action; total: number }
       const tk = tankAt.get(k);
       if (tk) {
         const e = enemyAt.get(k);
-        if (e && bricks === 0) return e.hp * 2 + 6 + i; // hunting tanks is worth less than HQs
+        if (e && bricks === 0) {
+          if (defend.has(e.id)) return 1; // HQ attackers are top priority
+          return e.hp * 2 + 6 + i; // hunting tanks is worth less than HQs
+        }
         return INF;
       }
       if (t === 'brick') {
