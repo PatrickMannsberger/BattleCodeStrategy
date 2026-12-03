@@ -147,6 +147,28 @@ function castRay(ctx: Ctx, x: number, y: number, d: number, visit: (x: number, y
   }
 }
 
+/** True if the line behind us (opposite to threatDir) leads to our own HQ or its armour. */
+function shieldsOwnBase(ctx: Ctx, threatDir: number): boolean {
+  const { s, dx, dy, tile } = ctx;
+  const own = s.base;
+  const d = (threatDir + 2) % 4;
+  let x = s.self.x;
+  let y = s.self.y;
+  let bricks = 0;
+  for (let i = 0; i < ctx.W + ctx.H; i++) {
+    x += dx[d];
+    y += dy[d];
+    const t = tile(x, y);
+    if (t === null || t === 'steel') return false;
+    if (x === own.x && y === own.y) return true;
+    if (t === 'base') return false;
+    if (ctx.ownBaseNear(x, y)) return true; // armour of our HQ would be hit
+    if (t === 'brick' && ++bricks > 3) return false;
+    if (ctx.tankAt.has(y * ctx.W + x)) return false;
+  }
+  return false;
+}
+
 function safeShoot(s: StrategyState): boolean {
   const shot = s.sensors.shot;
   if (shot.kind === 'base') return shot.id !== s.base.id && isEnemyBase(s, shot.id);
@@ -267,6 +289,9 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
 
   if (threat) {
     const th = threat as { e: Tank; d: number; dist: number };
+    // Are we the shield between the shooter and our own HQ? Then never step aside:
+    // the shot would go through to our HQ (or its armour). Face the shooter and fight.
+    if (shieldsOwnBase(ctx, th.d)) return { type: 'turn', direction: DIRS[th.d] };
     // Dodge sideways if we are perpendicular to the line of fire and the cell is safe.
     const perpendicular = self.dir % 2 !== th.d % 2;
     const ax = self.x + dx[self.dir];
