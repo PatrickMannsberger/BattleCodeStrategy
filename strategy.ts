@@ -222,7 +222,48 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
     });
   }
 
-  const plan = planRoute(ctx, enemies, defend);
+  // Race logic: find the enemy that can fire on our HQ soonest. If we can kill its HQ
+  // first, race for it; otherwise intercept it.
+  let raceBase = -1;
+  try {
+    const mem = s.memory;
+    const spawn = (mem.sp && typeof mem.sp === 'object' && !Array.isArray(mem.sp) ? mem.sp : {}) as Record<
+      string,
+      number[]
+    >;
+    for (const p of s.players) if (!spawn[String(p.id)]) spawn[String(p.id)] = [p.x, p.y];
+    mem.sp = spawn;
+    const ownField = etaField(ctx, own.x, own.y);
+    let danger: Tank | null = null;
+    let dangerEta = INF;
+    for (const e of enemies) {
+      const eta = ownField[e.y * W + e.x];
+      if (eta < dangerEta) {
+        dangerEta = eta;
+        danger = e;
+      }
+    }
+    if (danger && dangerEta < INF) {
+      const sp = spawn[String(danger.id)];
+      let hq: { x: number; y: number; id: number } | null = null;
+      let bd = INF;
+      for (const b of s.enemyBases) {
+        if (!b.active || b.hp <= 0 || b.id === own.id) continue;
+        const d = Math.abs(b.x - sp[0]) + Math.abs(b.y - sp[1]);
+        if (d < bd) {
+          bd = d;
+          hq = b;
+        }
+      }
+      const myEta = hq ? etaField(ctx, hq.x, hq.y)[self.y * W + self.x] : INF;
+      if (hq && myEta <= dangerEta + 1) raceBase = hq.id;
+      else if (dangerEta <= 20) defend.add(danger.id);
+    }
+  } catch {
+    raceBase = -1;
+  }
+
+  const plan = planRoute(ctx, enemies, defend, raceBase);
 
   if (threat) {
     const th = threat as { e: Tank; d: number; dist: number };
@@ -261,7 +302,60 @@ function fallback(ctx: Ctx): Action {
 }
 
 /** Dijkstra over (x, y, heading). Returns the first action of the cheapest route to a firing position. */
-function planRoute(ctx: Ctx, enemies: Tank[], defend: Set<number>): { action: Action; total: number } | null {
+/** Approximate turns for any tank standing on each cell to land a shot on the target (x, y). */
+function etaField(ctx: Ctx, tx: number, ty: number): Float64Array {
+  const { W, H, dx, dy, tile } = ctx;
+  const dist = new Float64Array(W * H).fill(INF);
+  const queue: number[] = [];
+  for (let d = 0; d < 4; d++) {
+    let cx = tx;
+    let cy = ty;
+    let bricks = 0;
+    for (let i = 0; i < W + H; i++) {
+      cx += dx[d];
+      cy += dy[d];
+      const t = tile(cx, cy);
+      if (t === null || t === 'steel' || t === 'base') break;
+      if (t === 'brick') {
+        bricks++;
+        continue;
+      }
+      const k = cy * W + cx;
+      const c = bricks + 2; // turn + shot(s)
+      if (c < dist[k]) {
+        dist[k] = c;
+        queue.push(k);
+      }
+    }
+  }
+  // Small-cost relaxation (SPFA): move = 1, brick = 2.
+  for (let qi = 0; qi < queue.length; qi++) {
+    const k = queue[qi];
+    const x = k % W;
+    const y = (k - x) / W;
+    for (let d = 0; d < 4; d++) {
+      const nx = x + dx[d];
+      const ny = y + dy[d];
+      const t = tile(nx, ny);
+      if (t === null || t === 'steel' || t === 'base') continue;
+      const nk = ny * W + nx;
+      const c = dist[k] + (t === 'brick' ? 2 : 1);
+      if (c < dist[nk]) {
+        dist[nk] = c;
+        queue.push(nk);
+      }
+    }
+    if (queue.length > 200000) break;
+  }
+  return dist;
+}
+
+function planRoute(
+  ctx: Ctx,
+  enemies: Tank[],
+  defend: Set<number>,
+  raceBase: number,
+): { action: Action; total: number } | null {
   const { s, W, H, dx, dy, tile, tankAt, danger, blocked, ownBaseNear } = ctx;
   const self = s.self;
   const N = W * H;
@@ -283,7 +377,7 @@ function planRoute(ctx: Ctx, enemies: Tank[], defend: Set<number>): { action: Ac
       if (t === null || t === 'steel') return INF;
       const k = cy * W + cx;
       if (t === 'base') {
-        if (baseAt.has(k)) return bricks + 1;
+        if (baseAt.has(k)) return bricks + 1 - (baseAt.get(k) === raceBase ? 5 : 0);
         return INF;
       }
       const tk = tankAt.get(k);
@@ -360,7 +454,7 @@ function planRoute(ctx: Ctx, enemies: Tank[], defend: Set<number>): { action: Ac
   while (heapK.length > 0) {
     const st = pop();
     const cd = dist[st];
-    if (cd >= best) break;
+    if (cd >= best + 5) break; // +5: race bonus can make finish costs negative
     const d = st & 3;
     const cell = st >> 2;
     const x = cell % W;
