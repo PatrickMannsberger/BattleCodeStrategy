@@ -5,7 +5,7 @@ import type { Action, Direction, StrategyState, Tank, Tile } from './battle-code
 const DIRS: Direction[] = ['north', 'east', 'south', 'west'];
 const INF = 1e9;
 // Tuning: danger weight for enemy facing line / other lines, route cost scale + cap, tank-target penalty.
-const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1, FAIR: 0, BLK: 1, BLKB: 3, BLKC: 0, NOHQDIR: 1 };
+const P = { DF: 8, DS: 2, DSCALE: 1, DCAP: 8, TP: 6, DEFR: 3, ICPT: -1, DEFC: 1, FAIR: 0, BLK: 1, BLKB: 3, BLKC: 0, NOHQDIR: 1, PAT: 0, HOLDC: 8, HOLDD: 2, SHR: 1 };
 
 interface Ctx {
   s: StrategyState;
@@ -86,7 +86,7 @@ function decide(s: StrategyState): Action {
   for (const p of s.players) if (p.alive && p.id !== self.id) tankAt.set(p.y * W + p.x, p);
   const enemies = s.enemies.filter((e) => e.alive && e.id !== self.id);
   const own = s.base;
-  const ownBaseNear = (x: number, y: number) => Math.abs(x - own.x) <= 1 && Math.abs(y - own.y) <= 1;
+  const ownBaseNear = (x: number, y: number) => Math.abs(x - own.x) <= P.SHR && Math.abs(y - own.y) <= P.SHR;
 
   const ctx: Ctx = {
     s, W, H, dx, dy, tile, tankAt, danger: new Float64Array(W * H), blocked: new Set(), ownBaseNear,
@@ -180,7 +180,7 @@ function shieldsOwnBase(ctx: Ctx, threatDir: number): boolean {
     if (t === null || t === 'steel') return false;
     if (x === own.x && y === own.y) return true;
     if (t === 'base') return false;
-    if (ctx.ownBaseNear(x, y)) return true; // armour of our HQ would be hit
+    if (Math.abs(x - own.x) <= 1 && Math.abs(y - own.y) <= 1) return true; // armour of our HQ would be hit
     if (t === 'brick' && ++bricks > 3) return false;
     if (ctx.tankAt.has(y * ctx.W + x)) return false;
   }
@@ -195,7 +195,7 @@ function safeShoot(ctx: Ctx): boolean {
   if (shot.kind === 'tank') return shot.id !== s.self.id;
   if (shot.kind === 'brick') {
     // Never open up our own headquarters.
-    return !(Math.abs(shot.x - s.base.x) <= 1 && Math.abs(shot.y - s.base.y) <= 1);
+    return !(Math.abs(shot.x - s.base.x) <= P.SHR && Math.abs(shot.y - s.base.y) <= P.SHR);
   }
   return false;
 }
@@ -528,6 +528,10 @@ function planRoute(
       }
     }
   }
+  // Patience: during the opening (and while our HQ is threatened) holding a safe spot near
+  // home is an option; enemy HQs are only attacked when they are cheap to reach.
+  const holdActive = P.PAT > 0 && (s.tick < P.PAT || defend.size > 0) && enemies.length > 1;
+  let bestHold = false;
   let bestBlock = false;
   let best = INF;
   let bestState = -1;
@@ -554,12 +558,23 @@ function planRoute(
       best = cd + fc;
       bestState = st;
       bestBlock = false;
+      bestHold = false;
+    }
+    if (holdActive) {
+      const hs = cd + P.HOLDC + Math.abs(x - s.base.x) + Math.abs(y - s.base.y) + danger[cell] * P.HOLDD;
+      if (hs < best) {
+        best = hs;
+        bestState = st;
+        bestBlock = false;
+        bestHold = true;
+      }
     }
     const bg = blockGoal.get(st);
     if (bg !== undefined && cd + bg < best) {
       best = cd + bg;
       bestState = st;
       bestBlock = true;
+      bestHold = false;
     }
 
     const f0 = first[st];
@@ -591,7 +606,7 @@ function planRoute(
   if (bestState < 0) return null;
   let f = first[bestState];
   if (bestState === start) f = 5;
-  if (bestState === start && bestBlock) return { action: { type: 'wait' }, total: best };
+  if (bestState === start && (bestBlock || bestHold)) return { action: { type: 'wait' }, total: best };
   let action: Action;
   if (f >= 0 && f < 4) action = { type: 'turn', direction: DIRS[f] };
   else if (f === 4) action = { type: 'move' };
