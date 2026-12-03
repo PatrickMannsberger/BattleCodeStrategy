@@ -320,7 +320,7 @@ function choose(ctx: Ctx, enemies: Tank[]): Action {
   if (target) {
     const tg = target as { e: Tank; d: number; dist: number };
     // Engage close, aligned enemies unless we are about to kill an HQ. Always engage HQ attackers.
-    if (defend.has(tg.e.id) || (tg.dist <= 7 && (!plan || plan.total > 3))) {
+    if (defend.has(tg.e.id)) {
       return { type: 'turn', direction: DIRS[tg.d] };
     }
   }
